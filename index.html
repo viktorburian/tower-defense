@@ -28,6 +28,10 @@
         .btn-pause { background: linear-gradient(145deg, #6B8E9B, #4F7482); }
         .btn-pause:disabled { opacity: 0.5; cursor: default; }
 
+        .picker { display: flex; justify-content: center; gap: 10px; margin-bottom: 12px; }
+        .picker button { background: #ffffff; color: #5A6B7C; border: 3px solid #d5e6da; padding: 10px 20px; font-size: 15px; min-width: 210px; }
+        .picker button.selected { background: #FFF6C9; border-color: #E3A81C; color: #5A4310; }
+
         /* Phone, portrait: compact header, five stats in one row, full-width buttons */
         @media (max-width: 700px) and (orientation: portrait) {
             body { align-items: flex-start; padding: max(4px, env(safe-area-inset-top)) max(4px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left)); }
@@ -37,7 +41,9 @@
             .info-panel { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; padding: 6px 4px; margin-bottom: 6px; border-radius: 12px; }
             .stat-box span { font-size: 9px; margin-bottom: 2px; }
             .stat-value { font-size: 18px; }
-            canvas { border-width: 3px; border-radius: 10px; max-height: calc(100vh - 175px); max-height: calc(100dvh - 175px); }
+            canvas { border-width: 3px; border-radius: 10px; max-height: calc(100vh - 225px); max-height: calc(100dvh - 225px); }
+            .picker { gap: 6px; margin-bottom: 6px; }
+            .picker button { flex: 1; min-width: 0; padding: 8px 4px; font-size: 13px; }
             .controls { gap: 10px; padding-top: 8px; margin-top: 8px; }
             button { flex: 1; min-width: 0; padding: 10px 8px; font-size: 14px; border-radius: 12px; }
         }
@@ -45,13 +51,15 @@
         /* Phone, landscape: board fills the height, stats and buttons in a side column */
         @media (orientation: landscape) and (max-height: 520px) {
             body { align-items: flex-start; min-height: 100vh; min-height: 100dvh; }
-            .game-box { display: grid; grid-template-columns: 1fr 120px; grid-template-rows: auto 1fr; grid-template-areas: "board panel" "board controls"; gap: 8px; max-width: none; min-height: 100vh; min-height: 100dvh; padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); border-radius: 0; box-shadow: none; }
+            .game-box { display: grid; grid-template-columns: 1fr 120px; grid-template-rows: auto auto 1fr; grid-template-areas: "board panel" "board picker" "board controls"; gap: 8px; max-width: none; min-height: 100vh; min-height: 100dvh; padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); border-radius: 0; box-shadow: none; }
             h1, .subtitle { display: none; }
             .info-panel { grid-area: panel; flex-direction: column; gap: 4px; padding: 8px; margin: 0; border-radius: 12px; }
             .stat-box { display: flex; justify-content: space-between; align-items: center; }
             .stat-box span { font-size: 10px; margin: 0; }
             .stat-value { font-size: 16px; }
             canvas { grid-area: board; align-self: start; justify-self: center; margin: 0; border-width: 3px; border-radius: 10px; width: auto; max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); }
+            .picker { grid-area: picker; flex-direction: column; gap: 4px; margin: 0; }
+            .picker button { min-width: 0; padding: 7px 2px; font-size: 11px; }
             .controls { grid-area: controls; flex-direction: column; align-self: start; gap: 8px; padding: 0; margin: 0; border: none; }
             button { min-width: 0; padding: 10px 6px; font-size: 13px; border-radius: 10px; }
         }
@@ -83,6 +91,11 @@
 <span>LIVES:</span>
 <div id="livesDisplay" class="stat-value">10</div>
 </div>
+</div>
+
+<div class="picker">
+<button id="pickChicken" class="selected" aria-pressed="true" onclick="selectTool('chicken')"></button>
+<button id="pickWall" aria-pressed="false" onclick="selectTool('wall')"></button>
 </div>
 
 <canvas id="gameCanvas" width="928" height="560"></canvas>
@@ -119,9 +132,18 @@ const START_LIVES = 10;
 const NEXT_WAVE_DELAY = 3000;
 const START_COINS = 100;
 const TOWER_COST = 50;
+const TOWER_COST_STEP = 5;   // each chicken on the board makes the next one dearer
 const KILL_REWARD = 10;
-const HIT_FRACTION = 0.25;   // each hit removes this share of an enemy's max health
+const HIT_DAMAGE = 30;       // health removed by each hit
+const MAX_TOWERS = 12;
+const MAX_WALLS = 1;          // walls standing at the same time
+const WALL_COST = 30;
+const WALL_HEALTH = 250;
+const WALL_DAMAGE = 20;      // wall health a bear removes per second (big bears: double)
 const WAVE_CLEAR_BONUS = 25;
+
+// Big bears: slower, much tougher, worth more, and costly to let through
+const BIG_BEAR = { firstWave: 3, every: 6, scale: 1.5, health: 5, speed: 0.65, reward: 30, lives: 3 };
 
 // Kiiroitori tower properties (yellow bird defender)
 const kiiroitoriTower = {
@@ -134,8 +156,9 @@ const kiiroitoriTower = {
 let gameState = 'idle';     // idle | playing | over
 let paused = false;
 let gameScore = 0, waveNum = 1, lives = START_LIVES, coins = START_COINS;
-let enemiesArr = [], towersArr = [], projectilesArr = [], particleEffects = [];
-let enemiesToSpawn = 0, spawnTimer = 0, nextWaveTimer = -1;
+let selectedTool = 'chicken';     // chicken | wall
+let enemiesArr = [], wallsArr = [], towersArr = [], projectilesArr = [], particleEffects = [];
+let enemiesToSpawn = 0, spawnCount = 0, spawnTimer = 0, nextWaveTimer = -1;
 let pathPts = [], pathCum = [], totalPathLen = 0, pathTiles = new Set();
 let bgCanvas = null;
 let hoverTile = null;
@@ -257,12 +280,52 @@ function tileAt(e) {
     };
 }
 
+// Distance along the road to the middle of a road tile
+function roadDistance(gx, gy) {
+    const x = (gx + 0.5) * TILE_W, y = (gy + 0.5) * TILE_H;
+    for (let i = 1; i < pathPts.length; i++) {
+        const a = pathPts[i - 1], b = pathPts[i];
+        const length = pathCum[i] - pathCum[i - 1];
+        const along = Math.hypot(x - a.x, y - a.y);
+        if (Math.abs(along + Math.hypot(b.x - x, b.y - y) - length) < 0.5) return pathCum[i - 1] + along;
+    }
+    return 0;
+}
+
+// How close to a wall's middle a bear stops
+function wallGap() {
+    return TILE_W / 2 + 4;
+}
+
+// Is this tile free for the selected item? (Money and limits are checked separately.)
 function canBuild(gx, gy) {
+    if (selectedTool === 'wall') {
+        if (!pathTiles.has(`${gx},${gy}`) || wallsArr.some(w => w.gridX === gx && w.gridY === gy)) return false;
+        const d = roadDistance(gx, gy);
+        return !enemiesArr.some(e => Math.abs(e.dist - d) < wallGap());   // not on top of a bear
+    }
     return !pathTiles.has(`${gx},${gy}`) && !towersArr.some(t => t.gridX === gx && t.gridY === gy);
 }
 
+function towerCost() {
+    return TOWER_COST + towersArr.length * TOWER_COST_STEP;
+}
+
+function price() {
+    return selectedTool === 'wall' ? WALL_COST : towerCost();
+}
+
+function atLimit() {
+    return selectedTool === 'wall' ? wallsArr.length >= MAX_WALLS : towersArr.length >= MAX_TOWERS;
+}
+
 function canAfford() {
-    return coins >= TOWER_COST;
+    return coins >= price();
+}
+
+function selectTool(tool) {
+    selectedTool = tool;
+    hoverTile = null;
 }
 
 const isTouchDevice = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
@@ -285,10 +348,22 @@ canvas.addEventListener('click', (e) => {
         hoverTile = { x: gridX, y: gridY };
         return;
     }
-    if (!canBuild(gridX, gridY) || !canAfford()) return;
+    if (!canBuild(gridX, gridY) || atLimit() || !canAfford()) return;
     if (touch) hoverTile = null;
 
-    coins -= TOWER_COST;
+    if (selectedTool === 'wall') {
+        coins -= WALL_COST;
+        wallsArr.push({
+            gridX, gridY,
+            x: (gridX + 0.5) * TILE_W,
+            y: (gridY + 0.5) * TILE_H,
+            dist: roadDistance(gridX, gridY),
+            health: WALL_HEALTH
+        });
+        return;
+    }
+
+    coins -= towerCost();
     towersArr.push({
         x: gridX * TILE_W,
         y: gridY * TILE_H,
@@ -316,9 +391,12 @@ function startGame() {
     coins = START_COINS;
     enemiesArr = [];
     towersArr = [];
+    wallsArr = [];
+    selectedTool = 'chicken';
     projectilesArr = [];
     particleEffects = [];
     enemiesToSpawn = waveEnemyCount(1);
+    spawnCount = 0;
     spawnTimer = 500;
     nextWaveTimer = -1;
     hoverTile = null;
@@ -340,12 +418,18 @@ function startNewWave() {
 }
 
 function spawnEnemy() {
-    const maxHealth = 50 + waveNum * 20;
+    spawnCount++;
+    const big = waveNum >= BIG_BEAR.firstWave && spawnCount % BIG_BEAR.every === 0;
+    const maxHealth = (50 + waveNum * 20) * (big ? BIG_BEAR.health : 1);
     enemiesArr.push({
         x: pathPts[0].x,
         y: pathPts[0].y,
         dist: 0,
-        speed: Math.min(115, 55 + waveNum * 5),   // px per second
+        speed: Math.min(115, 55 + waveNum * 5) * (big ? BIG_BEAR.speed : 1),   // px per second
+        scale: big ? BIG_BEAR.scale : 1,
+        reward: big ? BIG_BEAR.reward : KILL_REWARD,
+        damage: big ? BIG_BEAR.lives : 1,           // lives lost if it gets through
+        wallDamage: WALL_DAMAGE * (big ? 2 : 1),
         health: maxHealth,
         maxHealth,
         phase: Math.random() * Math.PI * 2,
@@ -383,10 +467,20 @@ function burst(x, y, colors, count, speed) {
 
 function updateEnemies(dt) {
     for (const e of enemiesArr) {
-        e.dist += e.speed * dt / 1000;
+        let next = e.dist + e.speed * dt / 1000;
+        // The nearest standing wall ahead blocks the way
+        let wall = null;
+        for (const w of wallsArr) {
+            if (w.health > 0 && w.dist > e.dist && (!wall || w.dist < wall.dist)) wall = w;
+        }
+        if (wall && next >= wall.dist - wallGap()) {
+            next = Math.max(e.dist, wall.dist - wallGap());
+            wall.health -= e.wallDamage * dt / 1000;
+        }
+        e.dist = next;
         if (e.dist >= totalPathLen) {
             e.dead = true;
-            lives--;
+            lives = Math.max(0, lives - e.damage);
             if (lives <= 0) gameState = 'over';
             continue;
         }
@@ -394,6 +488,11 @@ function updateEnemies(dt) {
         e.x = p.x;
         e.y = p.y;
     }
+
+    for (const w of wallsArr) {
+        if (w.health <= 0) burst(w.x, w.y, ['#B07A45', '#E0B57A', '#8A5A2E'], 14, 150);
+    }
+    wallsArr = wallsArr.filter(w => w.health > 0);
 }
 
 function updateTowers(dt) {
@@ -448,12 +547,12 @@ function updateProjectiles(dt) {
         }
 
         if (!p.target.dead) {
-            p.target.health -= p.target.maxHealth * HIT_FRACTION;
+            p.target.health -= HIT_DAMAGE;
             burst(p.tx, p.ty, ['#FFE76A', '#FFFFFF'], 4, 90);
             if (p.target.health <= 0) {
                 p.target.dead = true;
-                gameScore += KILL_REWARD;
-                coins += KILL_REWARD;
+                gameScore += p.target.reward;
+                coins += p.target.reward;
                 burst(p.tx, p.ty, ['#A9744F', '#F3DDB8', '#FFC2D4'], 12, 160);
             }
         }
@@ -535,18 +634,57 @@ function drawSprite(img, x, y, height, sx = 1, sy = 1, rot = 0) {
 
 function drawRilakkuma(e) {
     const swing = Math.sin(animTime * 0.012 + e.phase);
+    const z = e.scale;
+    const feet = e.y + 20;
+    const height = 46 * z;
 
-    ell(e.x, e.y + 18, 13, 3.5, 'rgba(0,0,0,0.15)');
-    drawSprite(rilakkumaImg, e.x, e.y + 20 - Math.abs(swing) * 2, 46, 1, 1, swing * 0.07);
+    ell(e.x, feet - 2, 13 * z, 3.5 * z, 'rgba(0,0,0,0.15)');
+    drawSprite(rilakkumaImg, e.x, feet - Math.abs(swing) * 2, height, 1, 1, swing * 0.07);
 
-    // Health bar
+    // Health bar, just above the head
     if (e.health < e.maxHealth) {
         const frac = Math.max(0, e.health / e.maxHealth);
         const k = Math.min(uiScale(), 1.5);
+        const w = 30 * z, top = feet - height - 3 - 5 * k;
         ctx.fillStyle = 'rgba(60, 40, 30, 0.6)';
-        ctx.fillRect(e.x - 15, e.y - 29 - 5 * k, 30, 5 * k);
+        ctx.fillRect(e.x - w / 2, top, w, 5 * k);
         ctx.fillStyle = frac > 0.5 ? '#6CC24A' : frac > 0.25 ? '#F5A623' : '#E53935';
-        ctx.fillRect(e.x - 14, e.y - 29 - 4 * k, 28 * frac, 3 * k);
+        ctx.fillRect(e.x - w / 2 + 1, top + k, (w - 2) * frac, 3 * k);
+    }
+}
+
+// A wooden barricade across the road
+function drawWall(w) {
+    const half = TILE_W * 0.42;
+    ell(w.x, w.y + half - 2, half, 4, 'rgba(0,0,0,0.18)');
+
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#6B421F';
+    ctx.fillStyle = '#C68B4E';
+    for (let i = 0; i < 3; i++) {
+        const px = w.x - half + i * half * 2 / 3;
+        ctx.beginPath();
+        ctx.moveTo(px, w.y + half - 3);
+        ctx.lineTo(px, w.y - half + 6);
+        ctx.lineTo(px + half / 3, w.y - half);
+        ctx.lineTo(px + half * 2 / 3, w.y - half + 6);
+        ctx.lineTo(px + half * 2 / 3, w.y + half - 3);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+    }
+    ctx.fillStyle = '#A86F38';
+    for (const dy of [-half * 0.35, half * 0.35]) {
+        ctx.fillRect(w.x - half - 2, w.y + dy - 3, half * 2 + 4, 6);
+        ctx.strokeRect(w.x - half - 2, w.y + dy - 3, half * 2 + 4, 6);
+    }
+
+    if (w.health < WALL_HEALTH) {
+        const frac = Math.max(0, w.health / WALL_HEALTH);
+        ctx.fillStyle = 'rgba(60, 40, 30, 0.6)';
+        ctx.fillRect(w.x - half, w.y + half, half * 2, 5);
+        ctx.fillStyle = frac > 0.5 ? '#6CC24A' : frac > 0.25 ? '#F5A623' : '#E53935';
+        ctx.fillRect(w.x - half + 1, w.y + half + 1, (half * 2 - 2) * frac, 3);
     }
 }
 
@@ -604,10 +742,10 @@ function fitText(text, x, y, size, maxW) {
 function drawHover() {
     if (gameState !== 'playing' || paused || !hoverTile) return;
     const { x, y } = hoverTile;
-    const ok = canBuild(x, y) && canAfford();
+    const ok = canBuild(x, y) && !atLimit() && canAfford();
     ctx.fillStyle = ok ? 'rgba(255, 255, 255, 0.35)' : 'rgba(229, 57, 53, 0.35)';
     ctx.fillRect(x * TILE_W, y * TILE_H, TILE_W, TILE_H);
-    if (ok) {
+    if (ok && selectedTool === 'chicken') {
         ctx.beginPath();
         ctx.arc((x + 0.5) * TILE_W, (y + 0.5) * TILE_H, kiiroitoriTower.range, 0, Math.PI * 2);
         ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
@@ -617,14 +755,14 @@ function drawHover() {
         ctx.stroke();
     } else if (canBuild(x, y)) {
         ctx.fillStyle = 'white';
-        fitText(`${TOWER_COST} 🪙`, (x + 0.5) * TILE_W, (y + 0.5) * TILE_H + 5, 13, canvas.width * 0.3);
+        fitText(atLimit() ? `Max ${selectedTool === 'wall' ? MAX_WALLS : MAX_TOWERS}` : `${price()} 🪙`, (x + 0.5) * TILE_W, (y + 0.5) * TILE_H + 5, 13, canvas.width * 0.3);
     }
 
     if (ok && lastPointerType !== 'mouse') {
         ctx.fillStyle = 'white';
         const labelY = y < 2 ? (y + 1) * TILE_H + 18 * uiScale() : y * TILE_H - 8;
         const labelX = Math.max(canvas.width * 0.12, Math.min(canvas.width * 0.88, (x + 0.5) * TILE_W));
-        fitText('Tap again to build', labelX, labelY, 13, canvas.width * 0.3);
+        fitText(`Tap again to build (${price()} 🪙)`, labelX, labelY, 13, canvas.width * 0.3);
     }
 }
 
@@ -645,6 +783,7 @@ function render() {
     drawHover();
     // Draw back-to-front so lower sprites overlap the ones above them
     const sprites = [
+        ...wallsArr.map(w => ({ y: w.y, draw: () => drawWall(w) })),
         ...towersArr.map(t => ({ y: t.y + t.height / 2, draw: () => drawKiiroitori(t) })),
         ...enemiesArr.map(e => ({ y: e.y, draw: () => drawRilakkuma(e) }))
     ].sort((a, b) => a.y - b.y);
@@ -656,7 +795,8 @@ function render() {
         const verb = isTouchDevice ? 'tap' : 'click';
         drawOverlay('Kiiroitori Tower Defense', [
             `Press START GAME, then ${verb} the grass`,
-            `to place a Kiiroitori (${TOWER_COST} coins)`
+            `to place a Kiiroitori (from ${TOWER_COST} coins)`,
+            'Pick Wall to block the road'
         ]);
     } else if (gameState === 'over') {
         drawOverlay('Game Over', [`Score ${gameScore} · reached wave ${waveNum}`]);
@@ -668,7 +808,18 @@ function render() {
     }
 }
 
+// Only touch the button when something changed, so a tap is never interrupted
+function updatePicker(id, tool, label) {
+    const button = document.getElementById(id);
+    if (button.textContent !== label) button.textContent = label;
+    button.classList.toggle('selected', selectedTool === tool);
+    button.setAttribute('aria-pressed', selectedTool === tool);
+}
+
 function updateHud() {
+    const full = towersArr.length >= MAX_TOWERS;
+    updatePicker('pickChicken', 'chicken', `🐤 Chicken ${towersArr.length}/${MAX_TOWERS}` + (full ? '' : ` · ${towerCost()} 🪙`));
+    updatePicker('pickWall', 'wall', `🧱 Wall ${wallsArr.length}/${MAX_WALLS}` + (wallsArr.length >= MAX_WALLS ? '' : ` · ${WALL_COST} 🪙`));
     document.getElementById('scoreDisplay').textContent = gameScore;
     document.getElementById('waveDisplay').textContent = waveNum;
     document.getElementById('enemyCountDisplay').textContent = enemiesArr.length + enemiesToSpawn;
@@ -693,6 +844,8 @@ function gameLoop(currentTime) {
 
 window.addEventListener('keydown', (e) => {
     if (e.key === 'p' || e.key === 'P') togglePause();
+    if (e.key === '1') selectTool('chicken');
+    if (e.key === '2') selectTool('wall');
 });
 
 // Switch boards on rotate/resize, but never in the middle of a game
